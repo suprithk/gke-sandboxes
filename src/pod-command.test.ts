@@ -9,7 +9,11 @@ const ID_FILE = '/var/tmp/.energy-sandbox-id';
 const BOOT_LOG = '/var/tmp/.energy-boot.log';
 const POD_LOOP = 'trap "exit 0" TERM; while :; do sleep 3600 & wait $!; done';
 
-type Container = { command: string[]; env?: { name: string; value?: string }[] };
+type Container = {
+  command: string[];
+  env?: { name: string; value?: string }[];
+  volumeMounts?: { name: string; mountPath: string; subPath?: string }[];
+};
 type Manifest = { spec: { containers: Container[] } };
 
 const engine = (options: Partial<GkeSandboxOptions> = {}) => {
@@ -123,4 +127,26 @@ test('a boot service gets its arguments as given, and none of the pod command va
   } finally {
     await rm(directory, { recursive: true });
   }
+});
+
+test('the command server and its token are mounted as files that a restored pod finds again', () => {
+  // A ConfigMap or downward API volume mounted as a directory holds a dated folder that differs in
+  // every pod, and the restored server's own executable lives in it, so a restore cannot find it.
+  const { manifest } = engine({ directCommands: { port: 7391 } });
+  const container = manifest({ name: 'sandbox-1', labels: {} }, 'pod-2', 'snapshot-1', {
+    boot: false,
+  });
+  const mounts = (container.volumeMounts ?? []).filter(({ name }) =>
+    ['command-server', 'command-token'].includes(name),
+  );
+  expect(mounts.map(({ mountPath }) => mountPath).sort()).toEqual([
+    '/opt/gke-sandboxes/command-server-aarch64',
+    '/opt/gke-sandboxes/command-server-x86_64',
+    '/opt/gke-sandboxes/command-token',
+  ]);
+  for (const mount of mounts) expect(mount.subPath).toBeTruthy();
+  // The token reaches the server only through that file, which a woken pod holds anew.
+  expect((container.env ?? []).map(({ name }) => name)).not.toContain(
+    'GKE_SANDBOXES_COMMAND_TOKEN',
+  );
 });

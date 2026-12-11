@@ -170,7 +170,7 @@ const cluster = (
       metadata: Partial<Resource['metadata']> & { name: string };
       spec?: {
         targetPod: string;
-        containers?: { command: string[] }[];
+        containers?: { command: string[]; env?: { name: string; value?: string }[] }[];
         renewTime?: string;
         holderIdentity?: string;
         acquireTime?: string;
@@ -258,9 +258,18 @@ const cluster = (
       specs.set(resource.metadata.name, input.spec);
       resource.status = slow ? { phase: 'Pending' } : running();
       const snapshot = resource.metadata.annotations['podsnapshot.gke.io/ps-name'];
-      // A sandbox's first pod writes its identity file as it starts.
-      const [, , script, sandboxId] = input.spec!.containers![0]!.command;
-      const written = /^printf %s "\$0" > (\S+) \|\| exit 1$/m.exec(script!);
+      // A sandbox's first pod writes its identity file as it starts, with the id its environment
+      // names. A woken pod is not told it is first.
+      const [, , script] = input.spec!.containers![0]!.command;
+      const env = Object.fromEntries(
+        (input.spec!.containers![0]!.env ?? []).map(({ name, value }) => [name, value]),
+      );
+      const sandboxId = env.GKE_SANDBOXES_SANDBOX_ID;
+      const written = env.GKE_SANDBOXES_FIRST_POD
+        ? /^\[ -z "\$gke_sandboxes_first" \] \|\| printf %s "\$gke_sandboxes_id" > (\S+) \|\| exit 1$/m.exec(
+            script!,
+          )
+        : null;
       files.set(
         resource.metadata.name,
         new Set(

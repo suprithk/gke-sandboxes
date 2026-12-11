@@ -69,6 +69,9 @@ const cluster = (
   const files = new Map<string, Set<string>>();
   // What each pod was created with.
   const specs = new Map<string, unknown>();
+  // The command of the pod each snapshot was taken from. GKE restores a whole-pod snapshot only
+  // into a container whose arguments match it, so a woken pod's must too.
+  const checkpointed = new Map<string, string[]>();
   let version = 0;
   const announce = (kind: string, type: 'ADDED' | 'MODIFIED' | 'DELETED', resource: Resource) => {
     for (const watch of watches.keys())
@@ -238,6 +241,13 @@ const cluster = (
       return resource;
     }
     if (resources.has(input.metadata.name)) throw new KubernetesApiError(409, 'Already exists');
+    if (kind === 'pods' && options.restores) {
+      const restoring = input.metadata.annotations?.['podsnapshot.gke.io/ps-name'];
+      const taken = restoring === undefined ? undefined : checkpointed.get(restoring);
+      // GKE fails such a pod as its container starts; here its creation fails, as plainly.
+      if (taken && JSON.stringify(taken) !== JSON.stringify(input.spec!.containers![0]!.command))
+        throw new KubernetesApiError(422, '"Args" does not match across checkpoint restore');
+    }
     const resource: Resource = {
       metadata: {
         ...input.metadata,
@@ -292,6 +302,8 @@ const cluster = (
         },
       });
       files.set(snapshot, new Set(files.get(input.spec!.targetPod)));
+      const target = specs.get(input.spec!.targetPod) as { containers: { command: string[] }[] };
+      checkpointed.set(snapshot, target.containers[0]!.command);
       if (!slow) {
         kinds.podsnapshots!.get(snapshot)!.status = stored(snapshot);
         resource.status = { snapshotCreated: { name: snapshot } };
